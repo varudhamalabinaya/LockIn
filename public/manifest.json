@@ -21,11 +21,19 @@
     "declarativeNetRequest",
     "management",
     "notifications",
+    "scripting",
     "storage",
     "tabs"
   ],
   "host_permissions": [
     "<all_urls>"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
   ],
   "web_accessible_resources": [
     {

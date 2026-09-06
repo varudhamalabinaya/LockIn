@@ -26,6 +26,9 @@ declare const chrome: {
     query: (queryInfo: Record<string, never>) => Promise<Array<{ id?: number; url?: string }>>
     update: (tabId: number, updateProperties: { url: string }) => Promise<unknown>
   }
+  scripting: {
+    executeScript: (injection: { target: { tabId: number }; files: string[] }) => Promise<unknown>
+  }
   declarativeNetRequest: {
     getDynamicRules: () => Promise<Rule[]>
     updateDynamicRules: (update: { removeRuleIds: number[]; addRules?: Rule[] }) => Promise<void>
@@ -113,6 +116,19 @@ async function redirectOpenBlockedTabs(session: FocusSession) {
   })
 }
 
+async function injectFloatingTimerIntoOpenTabs(session: FocusSession) {
+  const tabs = await chrome.tabs.query({})
+  tabs.forEach((tab) => {
+    if (typeof tab.id !== 'number' || !tab.url) return
+    if (!/^https?:\/\//i.test(tab.url)) return
+    if (matchBlockedDomain(tab.url, session.blockedDomains)) return
+    void chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      files: ['content.js'],
+    }).catch(() => undefined)
+  })
+}
+
 async function clearAlarms() {
   await Promise.all([
     chrome.alarms.clear(END_ALARM),
@@ -145,6 +161,7 @@ async function recover() {
 
   await applyRules(state.activeSession)
   await redirectOpenBlockedTabs(state.activeSession)
+  await injectFloatingTimerIntoOpenTabs(state.activeSession)
   chrome.alarms.create(END_ALARM, { when: state.activeSession.endsAt })
   if (state.activeBreak) chrome.alarms.create(BREAK_END_ALARM, { when: state.activeBreak.endsAt })
   else if (state.nextBreakAt) chrome.alarms.create(BREAK_REMINDER_ALARM, { when: state.nextBreakAt })
