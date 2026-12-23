@@ -7,7 +7,6 @@ import {
   LockKeyhole,
   Plus,
   ShieldCheck,
-  Sparkles,
   X,
 } from 'lucide-react'
 import { displayDomain, normalizeDomain } from './domains'
@@ -17,6 +16,23 @@ import type { FocusSettings } from './types'
 const durationOptions = [25, 45, 60, 90]
 const breakOptions: Array<number | null> = [null, 15, 25, 45, 60]
 const suggestions = ['youtube.com', 'instagram.com', 'reddit.com']
+
+function dateInputValue(date: Date) {
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+function tomorrowDateValue() {
+  const tomorrow = new Date()
+  tomorrow.setDate(tomorrow.getDate() + 1)
+  return dateInputValue(tomorrow)
+}
+
+function localTimestamp(date: string, time: string) {
+  return new Date(`${date}T${time}:00`).getTime()
+}
 
 function formatClock(milliseconds: number) {
   const seconds = Math.max(0, Math.ceil(milliseconds / 1000))
@@ -33,34 +49,73 @@ function formatMinutes(minutes: number) {
   return remainder ? `${hours} hr ${remainder} min` : `${hours} hr`
 }
 
+function formatUpcomingStart(startsAt: number) {
+  const start = new Date(startsAt)
+  const today = new Date()
+  const tomorrow = new Date()
+  tomorrow.setDate(today.getDate() + 1)
+  const day = dateInputValue(start) === dateInputValue(today)
+    ? 'Today'
+    : dateInputValue(start) === dateInputValue(tomorrow)
+      ? 'Tomorrow'
+      : new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(start)
+  const time = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(start)
+  return `${day} · ${time}`
+}
+
 function Brand() {
   return (
     <header className="brand-row">
       <div className="brand"><span className="brand-mark">F</span><span>Focus</span></div>
-      <span className="local-label">Local session</span>
     </header>
+  )
+}
+
+function UpcomingSessions() {
+  const { state, cancelScheduled } = useFocus()
+  if (!state.scheduledSessions.length) return null
+
+  return (
+    <section className="upcoming-section" aria-labelledby="upcoming-heading">
+      <h2 id="upcoming-heading">Upcoming</h2>
+      {state.scheduledSessions.map((session) => (
+        <article className="upcoming-session" key={session.id}>
+          <div>
+            <time dateTime={new Date(session.startsAt).toISOString()}>{formatUpcomingStart(session.startsAt)}</time>
+            <strong>{session.sessionName}</strong>
+            <p>{formatMinutes(session.durationMinutes)} · {session.blockedDomains.length} websites protected</p>
+          </div>
+          <button onClick={() => void cancelScheduled(session.id)} aria-label={`Cancel scheduled session ${session.sessionName}`}>
+            Cancel
+          </button>
+        </article>
+      ))}
+    </section>
   )
 }
 
 function AccountabilityCard() {
   return (
     <aside className="accountability-card">
-      <span className="accountability-icon"><Sparkles size={16}/></span>
       <div>
         <strong>Accountability</strong>
         <p>Coming soon — available in the app.</p>
       </div>
-      <span className="soon-label">Soon</span>
     </aside>
   )
 }
 
 function SetupView() {
-  const { state, error, start } = useFocus()
+  const { state, error, start, schedule: scheduleFocus } = useFocus()
   const [settings, setSettings] = useState<FocusSettings>(() => structuredClone(state.settings))
   const [domainInput, setDomainInput] = useState('')
   const [domainError, setDomainError] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [creationMode, setCreationMode] = useState<'now' | 'schedule'>('now')
+  const [scheduleDate, setScheduleDate] = useState(tomorrowDateValue)
+  const [startTime, setStartTime] = useState('10:00')
+  const [scheduleEndMode, setScheduleEndMode] = useState<'duration' | 'end-time'>('duration')
+  const [endTime, setEndTime] = useState('11:00')
   const [customDuration, setCustomDuration] = useState(
     durationOptions.includes(state.settings.durationMinutes) ? '' : String(state.settings.durationMinutes),
   )
@@ -91,16 +146,38 @@ function SetupView() {
 
   const validationMessage = useMemo(() => {
     if (settings.sessionName.trim().length < 2) return 'Add a session name.'
-    if (settings.durationMinutes < 1 || settings.durationMinutes > 480) return 'Choose a duration between 1 and 480 minutes.'
+    if (
+      (creationMode === 'now' || scheduleEndMode === 'duration')
+      && (settings.durationMinutes < 1 || settings.durationMinutes > 480)
+    ) return 'Choose a duration between 1 and 480 minutes.'
     if (!settings.blockedDomains.length) return 'Add at least one website to block.'
     if (settings.blockedDomains.length > 50) return 'Focus supports up to 50 blocked websites.'
+    if (creationMode === 'schedule') {
+      const startsAt = localTimestamp(scheduleDate, startTime)
+      const endsAt = scheduleEndMode === 'duration'
+        ? startsAt + settings.durationMinutes * 60_000
+        : localTimestamp(scheduleDate, endTime)
+      if (!Number.isFinite(startsAt) || !Number.isFinite(endsAt)) return 'Choose a valid schedule date and time.'
+      if (startsAt <= Date.now()) return 'Scheduled focus must start in the future.'
+      if (endsAt <= startsAt) return 'End time must be after start time.'
+      if (endsAt - startsAt > 480 * 60_000) return 'Scheduled focus can be up to 480 minutes.'
+    }
     return ''
-  }, [settings])
+  }, [creationMode, endTime, scheduleDate, scheduleEndMode, settings, startTime])
 
   async function submit() {
     if (validationMessage) return
     setSubmitting(true)
-    await start({ ...settings, sessionName: settings.sessionName.trim() })
+    const cleanSettings = { ...settings, sessionName: settings.sessionName.trim() }
+    if (creationMode === 'schedule') {
+      const startsAt = localTimestamp(scheduleDate, startTime)
+      const endsAt = scheduleEndMode === 'duration'
+        ? startsAt + settings.durationMinutes * 60_000
+        : localTimestamp(scheduleDate, endTime)
+      await scheduleFocus({ settings: cleanSettings, startsAt, endsAt })
+    } else {
+      await start(cleanSettings)
+    }
     setSubmitting(false)
   }
 
@@ -114,6 +191,26 @@ function SetupView() {
       </section>
 
       <section className="form-section">
+        <span className="field-label">Start</span>
+        <div className="choice-grid creation-mode-grid" role="group" aria-label="Focus start mode">
+          <button
+            className={creationMode === 'now' ? 'selected' : ''}
+            aria-pressed={creationMode === 'now'}
+            onClick={() => setCreationMode('now')}
+          >
+            Start now
+          </button>
+          <button
+            className={creationMode === 'schedule' ? 'selected' : ''}
+            aria-pressed={creationMode === 'schedule'}
+            onClick={() => setCreationMode('schedule')}
+          >
+            Schedule
+          </button>
+        </div>
+      </section>
+
+      <section className="form-section">
         <label className="field-label" htmlFor="session-name">Session name</label>
         <input
           id="session-name"
@@ -124,7 +221,45 @@ function SetupView() {
         />
       </section>
 
-      <section className="form-section">
+      {creationMode === 'schedule' && (
+        <section className="form-section schedule-section">
+          <div className="schedule-fields">
+            <label>
+              <span className="field-label">Date</span>
+              <input type="date" value={scheduleDate} onChange={(event) => setScheduleDate(event.target.value)}/>
+            </label>
+            <label>
+              <span className="field-label">Start time</span>
+              <input type="time" value={startTime} onChange={(event) => setStartTime(event.target.value)}/>
+            </label>
+          </div>
+          <span className="field-label schedule-end-label">Set the end by</span>
+          <div className="choice-grid creation-mode-grid" role="group" aria-label="Scheduled session end">
+            <button
+              className={scheduleEndMode === 'duration' ? 'selected' : ''}
+              aria-pressed={scheduleEndMode === 'duration'}
+              onClick={() => setScheduleEndMode('duration')}
+            >
+              Duration
+            </button>
+            <button
+              className={scheduleEndMode === 'end-time' ? 'selected' : ''}
+              aria-pressed={scheduleEndMode === 'end-time'}
+              onClick={() => setScheduleEndMode('end-time')}
+            >
+              End time
+            </button>
+          </div>
+          {scheduleEndMode === 'end-time' && (
+            <label className="schedule-end-time">
+              <span className="field-label">End time</span>
+              <input type="time" value={endTime} onChange={(event) => setEndTime(event.target.value)}/>
+            </label>
+          )}
+        </section>
+      )}
+
+      {(creationMode === 'now' || scheduleEndMode === 'duration') && <section className="form-section">
         <div className="section-label-row">
           <span className="field-label">Duration</span>
           <span>{formatMinutes(settings.durationMinutes)}</span>
@@ -156,7 +291,7 @@ function SetupView() {
             }}
           />
         </label>
-      </section>
+      </section>}
 
       <section className="form-section">
         <span className="field-label">Break reminder</span>
@@ -210,12 +345,13 @@ function SetupView() {
         </div>
       </section>
 
+      <UpcomingSessions/>
       <p className="incognito-note">To focus in private windows, enable “Allow in Incognito” for Focus in Chrome’s extension settings.</p>
       <section className="start-bar">
         <p><LockKeyhole size={14}/><span><strong>Locks when started.</strong> Settings stay fixed until time expires.</span></p>
         {(error || validationMessage) && <span className="start-error" role="alert">{error || validationMessage}</span>}
         <button className="primary-button" disabled={Boolean(validationMessage) || submitting} onClick={submit}>
-          {submitting ? 'Starting…' : 'Start focus session'} <ArrowRight size={18}/>
+          {submitting ? (creationMode === 'schedule' ? 'Scheduling…' : 'Starting…') : creationMode === 'schedule' ? 'Schedule focus session' : 'Start focus session'} <ArrowRight size={18}/>
         </button>
       </section>
     </main>
@@ -269,11 +405,12 @@ function ActiveView() {
         </div>
         <div className="locked-domain-list">
           {session.blockedDomains.map((domain) => (
-            <span key={domain}><LockKeyhole size={13}/>{displayDomain(domain)}</span>
+            <span key={domain}>{displayDomain(domain)}</span>
           ))}
         </div>
       </section>
 
+      <UpcomingSessions/>
       <AccountabilityCard/>
       <aside className="truth-note">
         <ShieldCheck size={17}/>
@@ -301,6 +438,7 @@ function CompletionView() {
         </dl>
       </section>
       {error && <p className="form-error" role="alert">{error}</p>}
+      <UpcomingSessions/>
       <button className="primary-button" onClick={beginAgain}>Set another focus <ArrowRight size={18}/></button>
     </main>
   )

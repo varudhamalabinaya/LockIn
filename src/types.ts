@@ -11,6 +11,19 @@ export interface FocusSession extends FocusSettings {
   endsAt: number
 }
 
+export interface ScheduledFocusSession extends FocusSettings {
+  id: string
+  startsAt: number
+  endsAt: number
+  createdAt: number
+}
+
+export interface ScheduleSessionInput {
+  settings: FocusSettings
+  startsAt: number
+  endsAt: number
+}
+
 export interface FocusBreak {
   startedAt: number
   endsAt: number
@@ -27,6 +40,7 @@ export interface CompletedSession {
 export interface ExtensionState {
   settings: FocusSettings
   activeSession: FocusSession | null
+  scheduledSessions: ScheduledFocusSession[]
   activeBreak: FocusBreak | null
   completedSession: CompletedSession | null
   breakReminderDue: boolean
@@ -35,9 +49,12 @@ export interface ExtensionState {
 
 export type BackgroundMessage =
   | { type: 'START_SESSION'; settings: FocusSettings }
+  | { type: 'SCHEDULE_SESSION'; schedule: ScheduleSessionInput }
+  | { type: 'CANCEL_SCHEDULED_SESSION'; id: string }
   | { type: 'START_BREAK' }
   | { type: 'END_BREAK' }
   | { type: 'RESET_COMPLETION' }
+  | { type: 'HEALTH_CHECK' }
   | { type: 'RECOVER_STATE' }
 
 export type BackgroundResponse =

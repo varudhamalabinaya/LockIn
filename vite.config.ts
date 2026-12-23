@@ -14,7 +14,11 @@ export default defineConfig({
         content: resolve(import.meta.dirname, 'src/contentTimer.ts'),
       },
       output: {
-        entryFileNames: (chunk) => ['background', 'content'].includes(chunk.name) ? `${chunk.name}.js` : 'assets/[name]-[hash].js',
+        entryFileNames: (chunk) => chunk.name === 'background'
+          ? 'background.js'
+          : chunk.name === 'content'
+            ? 'assets/content.js'
+            : 'assets/[name]-[hash].js',
       },
     },
   },

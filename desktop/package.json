@@ -1,0 +1,40 @@
+{
+  "name": "focus-desktop-overlay",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Always-on-top desktop timer for Focus sessions",
+  "main": "main.js",
+  "scripts": {
+    "dev": "electron .",
+    "build": "electron-builder --win nsis"
+  },
+  "devDependencies": {
+    "electron": "^38.0.0",
+    "electron-builder": "^26.0.12"
+  },
+  "dependencies": {
+    "ws": "^8.18.3"
+  },
+  "build": {
+    "appId": "com.focus.desktop-overlay",
+    "productName": "Focus Desktop Overlay",
+    "files": [
+      "main.js",
+      "preload.js",
+      "src/**/*"
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "electronDist": "node_modules/electron/dist",
+    "win": {
+      "target": "nsis",
+      "artifactName": "Focus-Desktop-Overlay-Setup-${version}.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  }
+}

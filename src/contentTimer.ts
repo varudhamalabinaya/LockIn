@@ -5,6 +5,7 @@ injectionState.__focusFloatingTimerInjected = true
 
 const STORAGE_KEY = 'focus-extension-state-v1'
 const TIMER_HOST_ID = 'focus-floating-timer-root'
+const HEALTH_CHECK_INTERVAL_MS = 1000
 
 interface StoredSession {
   endsAt: number
@@ -18,7 +19,10 @@ const chrome = (globalThis as typeof globalThis & { chrome: {
   runtime: {
     id?: string
     lastError?: { message?: string }
-    sendMessage: (message: { type: 'RECOVER_STATE' }, callback: () => void) => void
+    sendMessage: (
+      message: { type: 'RECOVER_STATE' | 'HEALTH_CHECK' },
+      callback: (response?: { ok?: boolean }) => void,
+    ) => void
   }
   storage: {
     local: { get: (key: string) => Promise<Record<string, unknown>> }
@@ -30,7 +34,9 @@ const chrome = (globalThis as typeof globalThis & { chrome: {
 
 let sessionEndsAt: number | null = null
 let updateTimeout: number | null = null
+let healthCheckInterval: number | null = null
 let expirationReported = false
+let disconnected = false
 
 function readSessionEnd(value: unknown) {
   if (!value || typeof value !== 'object') return null
@@ -49,15 +55,69 @@ function formatRemaining(milliseconds: number) {
 }
 
 function removeTimer() {
+  if (updateTimeout !== null) window.clearTimeout(updateTimeout)
+  if (healthCheckInterval !== null) window.clearInterval(healthCheckInterval)
+  updateTimeout = null
+  healthCheckInterval = null
   document.getElementById(TIMER_HOST_ID)?.remove()
 }
 
+function disconnectTimer() {
+  disconnected = true
+  sessionEndsAt = null
+  removeTimer()
+}
+
+function checkConnectivity() {
+  if (disconnected || !sessionEndsAt || sessionEndsAt <= Date.now()) {
+    if (healthCheckInterval !== null) window.clearInterval(healthCheckInterval)
+    healthCheckInterval = null
+    return
+  }
+
+  try {
+    if (!chrome.runtime?.id) {
+      disconnectTimer()
+      return
+    }
+    chrome.runtime.sendMessage({ type: 'HEALTH_CHECK' }, (response) => {
+      try {
+        if (chrome.runtime.lastError || !response?.ok) disconnectTimer()
+      } catch {
+        disconnectTimer()
+      }
+    })
+  } catch {
+    disconnectTimer()
+  }
+}
+
+function ensureHealthChecks() {
+  if (healthCheckInterval !== null || disconnected) return
+  checkConnectivity()
+  if (!disconnected) {
+    healthCheckInterval = window.setInterval(checkConnectivity, HEALTH_CHECK_INTERVAL_MS)
+  }
+}
+
 function reportExpiration() {
-  if (expirationReported || !chrome.runtime?.id) return
+  if (expirationReported) return
   expirationReported = true
-  chrome.runtime.sendMessage({ type: 'RECOVER_STATE' }, () => {
-    void chrome.runtime.lastError
-  })
+  try {
+    if (!chrome.runtime?.id) {
+      disconnectTimer()
+      return
+    }
+    chrome.runtime.sendMessage({ type: 'RECOVER_STATE' }, () => {
+      try {
+        void chrome.runtime.lastError
+      } catch {
+        disconnectTimer()
+      }
+    })
+  } catch {
+    disconnectTimer()
+  }
 }
 
 function createTimer() {
@@ -81,15 +141,14 @@ function createTimer() {
         box-sizing: border-box;
         display: flex;
         align-items: center;
-        gap: 8px;
-        min-width: 108px;
-        padding: 8px 10px;
-        border: 1px solid rgba(255, 255, 255, 0.16);
-        border-radius: 8px;
-        background: rgba(20, 24, 22, 0.94);
-        color: #f4f5f2;
-        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22);
-        font: 600 13px/1.2 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        gap: 7px;
+        min-width: 124px;
+        padding: 7px 9px;
+        border: 1px solid rgba(218, 224, 217, 0.34);
+        border-radius: 2px;
+        background: rgba(25, 30, 27, 0.97);
+        color: #f2f0e8;
+        font: 600 12px/1.2 "Cascadia Mono", Consolas, monospace;
         font-variant-numeric: tabular-nums;
       }
       .dot {
@@ -100,14 +159,19 @@ function createTimer() {
         background: #9fc59f;
       }
       .label {
-        color: #cbd0ca;
-        font-weight: 500;
+        color: #aeb6af;
+        font: 700 8px/1.2 "Segoe UI", Aptos, sans-serif;
+        letter-spacing: 1px;
+        text-transform: uppercase;
+      }
+      #focus-time {
+        min-width: 42px;
       }
     </style>
     <div class="timer" role="timer" aria-label="Focus session time remaining">
+      <span id="focus-time"></span>
       <span class="dot"></span>
       <span class="label">Focus</span>
-      <span id="focus-time"></span>
     </div>
   `
   document.documentElement.append(host)
@@ -127,10 +191,12 @@ function render() {
   const host = createTimer()
   const time = host.shadowRoot?.getElementById('focus-time')
   if (time) time.textContent = formatRemaining(sessionEndsAt - Date.now())
+  ensureHealthChecks()
   updateTimeout = window.setTimeout(render, 1000 - (Date.now() % 1000) + 20)
 }
 
 function setSession(value: unknown) {
+  if (disconnected) return
   sessionEndsAt = readSessionEnd(value)
   expirationReported = false
   render()
@@ -140,5 +206,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes[STORAGE_KEY]) setSession(changes[STORAGE_KEY].newValue)
 })
 
-void chrome.storage.local.get(STORAGE_KEY).then((stored) => setSession(stored[STORAGE_KEY]))
+void chrome.storage.local.get(STORAGE_KEY)
+  .then((stored) => setSession(stored[STORAGE_KEY]))
+  .catch(() => disconnectTimer())
 })()

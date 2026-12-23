@@ -1,5 +1,7 @@
 import { matchBlockedDomain, normalizeDomain } from './domains'
-import { nextBreakTime, reconcileLifecycle, startFixedBreak } from './lifecycle'
+import { publishDesktopSession } from './desktopBridge'
+import { nextBreakTime, startFixedBreak } from './lifecycle'
+import { cancelScheduledSession, createScheduledSession, reconcileScheduledLifecycle } from './scheduling'
 import { defaultState, normalizeState, STORAGE_KEY } from './storage'
 import type { BackgroundMessage, BackgroundResponse, ExtensionState, FocusSession, FocusSettings } from './types'
 
@@ -54,6 +56,7 @@ const RULE_LIMIT = 43000
 const END_ALARM = 'focus:end'
 const BREAK_REMINDER_ALARM = 'focus:break-reminder'
 const BREAK_END_ALARM = 'focus:break-end'
+const SCHEDULE_START_ALARM = 'focus:schedule-start'
 const LEGACY_RULE_IDS = [101, 102, 103]
 let queue = Promise.resolve()
 
@@ -70,6 +73,7 @@ async function readState(): Promise<ExtensionState> {
 
 async function writeState(state: ExtensionState) {
   await chrome.storage.local.set({ [STORAGE_KEY]: state })
+  publishDesktopSession(state)
 }
 
 function validateSettings(settings: FocusSettings) {
@@ -124,7 +128,7 @@ async function injectFloatingTimerIntoOpenTabs(session: FocusSession) {
     if (matchBlockedDomain(tab.url, session.blockedDomains)) return
     void chrome.scripting.executeScript({
       target: { tabId: tab.id },
-      files: ['content.js'],
+      files: ['assets/content.js'],
     }).catch(() => undefined)
   })
 }
@@ -134,6 +138,7 @@ async function clearAlarms() {
     chrome.alarms.clear(END_ALARM),
     chrome.alarms.clear(BREAK_REMINDER_ALARM),
     chrome.alarms.clear(BREAK_END_ALARM),
+    chrome.alarms.clear(SCHEDULE_START_ALARM),
   ])
 }
 
@@ -149,22 +154,24 @@ async function notifyBreak() {
 
 async function recover() {
   const previous = await readState()
-  const result = reconcileLifecycle(previous, Date.now())
+  const now = Date.now()
+  const result = reconcileScheduledLifecycle(previous, now)
   const state = result.state
   await clearAlarms()
 
   if (!state.activeSession) {
     await removeFocusRules()
-    await writeState(state)
-    return state
+  } else {
+    await applyRules(state.activeSession)
+    await redirectOpenBlockedTabs(state.activeSession)
+    await injectFloatingTimerIntoOpenTabs(state.activeSession)
+    chrome.alarms.create(END_ALARM, { when: state.activeSession.endsAt })
+    if (state.activeBreak) chrome.alarms.create(BREAK_END_ALARM, { when: state.activeBreak.endsAt })
+    else if (state.nextBreakAt) chrome.alarms.create(BREAK_REMINDER_ALARM, { when: state.nextBreakAt })
   }
 
-  await applyRules(state.activeSession)
-  await redirectOpenBlockedTabs(state.activeSession)
-  await injectFloatingTimerIntoOpenTabs(state.activeSession)
-  chrome.alarms.create(END_ALARM, { when: state.activeSession.endsAt })
-  if (state.activeBreak) chrome.alarms.create(BREAK_END_ALARM, { when: state.activeBreak.endsAt })
-  else if (state.nextBreakAt) chrome.alarms.create(BREAK_REMINDER_ALARM, { when: state.nextBreakAt })
+  const nextScheduled = state.scheduledSessions.find((scheduled) => scheduled.startsAt > now)
+  if (nextScheduled) chrome.alarms.create(SCHEDULE_START_ALARM, { when: nextScheduled.startsAt })
   await writeState(state)
   if (result.breakBecameDue) await notifyBreak()
   return state
@@ -177,8 +184,32 @@ async function handleMessage(message: BackgroundMessage): Promise<ExtensionState
     const settings = validateSettings(message.settings)
     const startedAt = Date.now()
     const session: FocusSession = { ...settings, id: crypto.randomUUID(), startedAt, endsAt: startedAt + settings.durationMinutes * 60_000 }
-    let next: ExtensionState = { ...structuredClone(defaultState), settings, activeSession: session }
+    let next: ExtensionState = {
+      ...structuredClone(defaultState),
+      settings,
+      activeSession: session,
+      scheduledSessions: current.scheduledSessions,
+    }
     next = { ...next, nextBreakAt: nextBreakTime(next, startedAt) }
+    await writeState(next)
+    return recover()
+  }
+  if (message.type === 'SCHEDULE_SESSION') {
+    const reconciled = await recover()
+    const durationMinutes = (message.schedule.endsAt - message.schedule.startsAt) / 60_000
+    const settings = validateSettings({ ...message.schedule.settings, durationMinutes })
+    const next = createScheduledSession(
+      reconciled,
+      settings,
+      message.schedule.startsAt,
+      message.schedule.endsAt,
+      Date.now(),
+    )
+    await writeState(next)
+    return recover()
+  }
+  if (message.type === 'CANCEL_SCHEDULED_SESSION') {
+    const next = cancelScheduledSession(current, message.id)
     await writeState(next)
     return recover()
   }
@@ -205,13 +236,17 @@ chrome.management.onEnabled.addListener((extensionInfo) => {
   if (extensionInfo.id === chrome.runtime.id) void enqueue(recover)
 })
 chrome.runtime.onMessage.addListener((message, _sender, respond) => {
+  if (message.type === 'HEALTH_CHECK') {
+    respond({ ok: true, state: structuredClone(defaultState) })
+    return false
+  }
   void enqueue(() => handleMessage(message))
     .then((state) => respond({ ok: true, state }))
     .catch((error: unknown) => respond({ ok: false, error: error instanceof Error ? error.message : 'Focus could not update the session.' }))
   return true
 })
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if ([END_ALARM, BREAK_REMINDER_ALARM, BREAK_END_ALARM].includes(alarm.name)) void enqueue(recover)
+  if ([END_ALARM, BREAK_REMINDER_ALARM, BREAK_END_ALARM, SCHEDULE_START_ALARM].includes(alarm.name)) void enqueue(recover)
 })
 
 void enqueue(recover)

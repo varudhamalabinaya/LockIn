@@ -1,14 +1,16 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { recoverState, resetCompletion, startBreak, startSession } from './extensionApi'
-import { reconcileLifecycle } from './lifecycle'
+import { cancelSchedule, recoverState, resetCompletion, scheduleSession, startBreak, startSession } from './extensionApi'
+import { reconcileScheduledLifecycle } from './scheduling'
 import { defaultState, extensionMode, loadExtensionState, saveExtensionState, subscribeToExtensionState } from './storage'
-import type { ExtensionState, FocusSettings } from './types'
+import type { ExtensionState, FocusSettings, ScheduleSessionInput } from './types'
 
 interface FocusActions {
   state: ExtensionState
   loading: boolean
   error: string
   start: (settings: FocusSettings) => Promise<void>
+  schedule: (input: ScheduleSessionInput) => Promise<void>
+  cancelScheduled: (id: string) => Promise<void>
   takeBreak: () => Promise<void>
   beginAgain: () => Promise<void>
 }
@@ -35,9 +37,9 @@ export function FocusProvider({ children }: { children: ReactNode }) {
   }, [])
 
   useEffect(() => {
-    if (extensionMode() || !state.activeSession) return
+    if (extensionMode() || (!state.activeSession && !state.scheduledSessions.length)) return
     const timer = window.setInterval(() => {
-      const next = reconcileLifecycle(state, Date.now()).state
+      const next = reconcileScheduledLifecycle(state, Date.now()).state
       if (next !== state) {
         setState(next)
         void saveExtensionState(next)
@@ -54,6 +56,16 @@ export function FocusProvider({ children }: { children: ReactNode }) {
       setError('')
       try { setState(await startSession(settings)) }
       catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not start the session.') }
+    },
+    schedule: async (input) => {
+      setError('')
+      try { setState(await scheduleSession(input)) }
+      catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not schedule the session.') }
+    },
+    cancelScheduled: async (id) => {
+      setError('')
+      try { setState(await cancelSchedule(id)) }
+      catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not cancel the scheduled session.') }
     },
     takeBreak: async () => {
       setError('')

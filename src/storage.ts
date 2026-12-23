@@ -1,5 +1,5 @@
 import { BREAK_DURATION_MS } from './lifecycle'
-import type { ExtensionState, FocusBreak, FocusSession, FocusSettings } from './types'
+import type { ExtensionState, FocusBreak, FocusSession, FocusSettings, ScheduledFocusSession } from './types'
 
 export const STORAGE_KEY = 'focus-extension-state-v1'
 
@@ -13,6 +13,7 @@ export const defaultSettings: FocusSettings = {
 export const defaultState: ExtensionState = {
   settings: defaultSettings,
   activeSession: null,
+  scheduledSessions: [],
   activeBreak: null,
   completedSession: null,
   breakReminderDue: false,
@@ -52,6 +53,23 @@ function normalizeSession(value: unknown): FocusSession | null {
   return session as FocusSession
 }
 
+function normalizeScheduledSession(value: unknown): ScheduledFocusSession | null {
+  if (!value || typeof value !== 'object') return null
+  const session = value as Partial<ScheduledFocusSession>
+  if (
+    typeof session.id !== 'string'
+    || typeof session.sessionName !== 'string'
+    || !Number.isInteger(session.durationMinutes)
+    || !Array.isArray(session.blockedDomains)
+    || !finiteTimestamp(session.startsAt)
+    || !finiteTimestamp(session.endsAt)
+    || !finiteTimestamp(session.createdAt)
+    || session.endsAt <= session.startsAt
+    || session.endsAt - session.startsAt !== session.durationMinutes! * 60_000
+  ) return null
+  return session as ScheduledFocusSession
+}
+
 function normalizeBreak(value: unknown, session: FocusSession | null): FocusBreak | null {
   if (!session || !value || typeof value !== 'object') return null
   const focusBreak = value as Partial<FocusBreak>
@@ -69,12 +87,20 @@ export function normalizeState(value: unknown): ExtensionState {
   if (!value || typeof value !== 'object') return structuredClone(defaultState)
   const parsed = value as Partial<ExtensionState>
   const activeSession = normalizeSession(parsed.activeSession)
+  const scheduledSessions = Array.isArray(parsed.scheduledSessions)
+    ? parsed.scheduledSessions
+      .map(normalizeScheduledSession)
+      .filter((session): session is ScheduledFocusSession => Boolean(session))
+      .filter((session, index, sessions) => sessions.findIndex((candidate) => candidate.id === session.id) === index)
+      .sort((a, b) => a.startsAt - b.startsAt)
+    : []
   const activeBreak = normalizeBreak(parsed.activeBreak, activeSession)
   return {
     ...structuredClone(defaultState),
     ...parsed,
     settings: { ...defaultSettings, ...(parsed.settings ?? {}) },
     activeSession,
+    scheduledSessions,
     activeBreak,
     breakReminderDue: activeBreak ? false : parsed.breakReminderDue === true,
     nextBreakAt: !activeBreak && finiteTimestamp(parsed.nextBreakAt) ? parsed.nextBreakAt : null,
