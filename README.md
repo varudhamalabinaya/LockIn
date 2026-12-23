@@ -2,6 +2,8 @@
 
 A deliberately small Manifest V3 Chrome extension for protected focus sessions.
 
+Repository: https://github.com/varudhamalabinaya/LockIn.git
+
 ## Development
 
 ```sh
