@@ -3,9 +3,13 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
+  "homepage": "https://github.com/varudhamalabinaya/LockIn",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/varudhamalabinaya/LockIn.git"
+    "url": "https://github.com/varudhamalabinaya/LockIn"
+  },
+  "bugs": {
+    "url": "https://github.com/varudhamalabinaya/LockIn/issues"
   },
   "scripts": {
     "dev": "vite",

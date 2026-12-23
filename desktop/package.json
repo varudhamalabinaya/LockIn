@@ -3,9 +3,13 @@
   "private": true,
   "version": "0.1.0",
   "description": "Always-on-top desktop timer for Focus sessions",
+  "homepage": "https://github.com/varudhamalabinaya/LockIn",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/varudhamalabinaya/LockIn.git"
+    "url": "https://github.com/varudhamalabinaya/LockIn"
+  },
+  "bugs": {
+    "url": "https://github.com/varudhamalabinaya/LockIn/issues"
   },
   "main": "main.js",
   "scripts": {

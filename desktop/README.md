@@ -1,5 +1,7 @@
 # Focus Desktop Overlay
 
+Repository: [https://github.com/varudhamalabinaya/LockIn](https://github.com/varudhamalabinaya/LockIn)
+
 The desktop companion listens on `127.0.0.1:47831` for the existing Chrome
 extension session deadline. It never creates or pauses a separate Focus
 session.
